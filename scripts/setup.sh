@@ -7,13 +7,16 @@ set -e
 # and creates the GitHub environments and variables the workflows use.
 # Safe to re-run: existing pieces are reused, nothing is duplicated.
 #
-# The shared state identity is a user-assigned managed identity that already exists. Its name
-# and resource group come from .env (see .env.example), never from this repository.
+# Two shared state identities, both user-assigned managed identities that already exist: one
+# that reads and writes state (production apply) and one that only reads it (pull request
+# plans). Their names and resource groups come from .env (see .env.example), never from this
+# repository.
 
 # shellcheck source=scripts/common.sh
 . ./scripts/common.sh
 
-for required in TFSTATE_IDENTITY_NAME TFSTATE_IDENTITY_RESOURCE_GROUP; do
+for required in TFSTATE_IDENTITY_NAME TFSTATE_IDENTITY_RESOURCE_GROUP \
+  TFSTATE_PLAN_IDENTITY_NAME TFSTATE_PLAN_IDENTITY_RESOURCE_GROUP; do
   eval "value=\$$required"
   if [ -z "$value" ]; then
     echo "Error: $required is not set; add it to .env (see .env.example)" >&2
@@ -24,6 +27,9 @@ identity_name="$TFSTATE_IDENTITY_NAME"
 identity_rg="$TFSTATE_IDENTITY_RESOURCE_GROUP"
 # The identity can live in another subscription than the project
 identity_subscription="${TFSTATE_IDENTITY_SUBSCRIPTION_ID:-$subscription_id}"
+plan_identity_name="$TFSTATE_PLAN_IDENTITY_NAME"
+plan_identity_rg="$TFSTATE_PLAN_IDENTITY_RESOURCE_GROUP"
+plan_identity_subscription="${TFSTATE_PLAN_IDENTITY_SUBSCRIPTION_ID:-$subscription_id}"
 
 tenant_id=$(az account show --subscription "$subscription_id" --query tenantId -o tsv)
 
@@ -34,13 +40,26 @@ identity_ids=$(az identity show --name "$identity_name" --resource-group "$ident
 identity_client_id=$(printf '%s\n' "$identity_ids" | sed -n 1p)
 identity_principal_id=$(printf '%s\n' "$identity_ids" | sed -n 2p)
 
+# The same for the read-only identity
+plan_identity_ids=$(az identity show --name "$plan_identity_name" --resource-group "$plan_identity_rg" \
+  --subscription "$plan_identity_subscription" --query "[clientId, principalId]" -o tsv) ||
+  { echo "Error: could not read the managed identity $plan_identity_name in $plan_identity_rg" >&2; exit 1; }
+plan_identity_client_id=$(printf '%s\n' "$plan_identity_ids" | sed -n 1p)
+plan_identity_principal_id=$(printf '%s\n' "$plan_identity_ids" | sed -n 2p)
+if [ "$plan_identity_principal_id" = "$identity_principal_id" ]; then
+  echo "Error: the plan identity must be a different identity from the one that writes the state" >&2
+  exit 1
+fi
+
 # The state storage account is created here because the identity only gets access to the
 # state resource group, so it could not create it. Microsoft.Storage must be registered
 az provider register --subscription "$subscription_id" --namespace Microsoft.Storage --wait
 ensure_state_storage
 
-# The identity can read and write this project's state, and nothing else
+# The identity can read and write this project's state, and nothing else. The plan identity
+# can only read it: a pull request plan never writes, and it runs code from a branch
 ensure_role "$identity_principal_id" ServicePrincipal "$state_data_role" "$state_rg_scope"
+ensure_role "$plan_identity_principal_id" ServicePrincipal "$state_read_role" "$state_rg_scope"
 
 # The person running the script needs the data role to run apply.sh and plan.sh locally
 signed_in_user=$(az ad signed-in-user show --query id -o tsv 2>/dev/null || true)
@@ -67,30 +86,43 @@ fi
 subject_prefix="${sub_prefix:-repo:$repo}"
 credential_prefix="gh-$(printf '%s' "$repo" | tr '/' '-')"
 
-# ensure_federated_credential <name> <subject>: adds the credential to the shared identity, or
-# updates its subject. An identity takes 20 federated credentials, and the workflows use two
-# per repository. Azure rejects credentials written to one identity at the same time, so don't
-# run this script for several repositories in parallel
+# ensure_federated_credential <identity> <identity resource group> <identity subscription>
+# <name> <subject>: adds the credential to a shared identity, or updates its subject. An
+# identity takes 20 federated credentials, and this repository adds one to each of the two. Azure
+# rejects credentials written to one identity at the same time, so don't run this script for
+# several repositories in parallel
 ensure_federated_credential() {
-  if az identity federated-credential show --name "$1" --identity-name "$identity_name" \
-    --resource-group "$identity_rg" --subscription "$identity_subscription" >/dev/null 2>&1; then
-    az identity federated-credential update --name "$1" --identity-name "$identity_name" \
-      --resource-group "$identity_rg" --subscription "$identity_subscription" \
-      --issuer "https://token.actions.githubusercontent.com" --subject "$2" \
+  if az identity federated-credential show --name "$4" --identity-name "$1" \
+    --resource-group "$2" --subscription "$3" >/dev/null 2>&1; then
+    az identity federated-credential update --name "$4" --identity-name "$1" \
+      --resource-group "$2" --subscription "$3" \
+      --issuer "https://token.actions.githubusercontent.com" --subject "$5" \
       --audiences "api://AzureADTokenExchange" --output none
   else
-    echo "Adding federated credential $1 for $2"
-    az identity federated-credential create --name "$1" --identity-name "$identity_name" \
-      --resource-group "$identity_rg" --subscription "$identity_subscription" \
-      --issuer "https://token.actions.githubusercontent.com" --subject "$2" \
+    echo "Adding federated credential $4 for $5 to $1"
+    az identity federated-credential create --name "$4" --identity-name "$1" \
+      --resource-group "$2" --subscription "$3" \
+      --issuer "https://token.actions.githubusercontent.com" --subject "$5" \
       --audiences "api://AzureADTokenExchange" --output none
   fi
 }
 
-# Apply runs in the production environment. The pull request plan runs in the plan environment.
-# The credentials trust those two environments, not a branch or a pull request
-ensure_federated_credential "$credential_prefix-production" "$subject_prefix:environment:production"
-ensure_federated_credential "$credential_prefix-plan" "$subject_prefix:environment:plan"
+# Apply runs in the production environment, as the identity that writes. The pull request plan
+# runs in the plan environment, as the identity that only reads. The credentials trust those
+# two environments, not a branch or a pull request
+ensure_federated_credential "$identity_name" "$identity_rg" "$identity_subscription" \
+  "$credential_prefix-production" "$subject_prefix:environment:production"
+ensure_federated_credential "$plan_identity_name" "$plan_identity_rg" "$plan_identity_subscription" \
+  "$credential_prefix-plan" "$subject_prefix:environment:plan"
+
+# An earlier run put the plan credential on the identity that writes. Remove it, so a pull
+# request can't sign in as that identity
+if az identity federated-credential show --name "$credential_prefix-plan" --identity-name "$identity_name" \
+  --resource-group "$identity_rg" --subscription "$identity_subscription" >/dev/null 2>&1; then
+  echo "Removing the plan credential from $identity_name"
+  az identity federated-credential delete --name "$credential_prefix-plan" --identity-name "$identity_name" \
+    --resource-group "$identity_rg" --subscription "$identity_subscription" --yes
+fi
 
 if [ "$gh_ready" != true ]; then
   echo
@@ -98,6 +130,7 @@ if [ "$gh_ready" != true ]; then
   echo "  Create the environments production (deploy from main only) and plan"
   echo "  Add these repository variables (Settings > Secrets and variables > Actions > Variables):"
   echo "    ARM_CLIENT_ID=$identity_client_id"
+  echo "    ARM_PLAN_CLIENT_ID=$plan_identity_client_id"
   echo "    ARM_TENANT_ID=$tenant_id"
   echo "    ARM_SUBSCRIPTION_ID=$subscription_id"
   echo "  Add the secret VERCEL_API_TOKEN to both environments"
@@ -154,6 +187,7 @@ ensure_environment plan false
 # read them too, which only repository-level variables allow
 echo "Setting repository variables on $repo"
 gh variable set ARM_CLIENT_ID --repo "$repo" --body "$identity_client_id"
+gh variable set ARM_PLAN_CLIENT_ID --repo "$repo" --body "$plan_identity_client_id"
 gh variable set ARM_TENANT_ID --repo "$repo" --body "$tenant_id"
 gh variable set ARM_SUBSCRIPTION_ID --repo "$repo" --body "$subscription_id"
 for override in RESOURCE_OWNER TFSTATE_RESOURCE_GROUP TFSTATE_STORAGE_ACCOUNT TFSTATE_CONTAINER TFSTATE_KEY LOCATION LOCATION_SHORT VERCEL_TEAM; do

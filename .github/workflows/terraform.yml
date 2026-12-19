@@ -65,10 +65,12 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      vars.ARM_CLIENT_ID != ''
+      vars.ARM_PLAN_CLIENT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The environment that holds the token and that the state identity's plan credential trusts
+    # The environment that holds the token and that the read-only state identity's credential
+    # trusts. The plan signs in as that identity (ARM_PLAN_CLIENT_ID), never as the one that
+    # writes the state
     environment: plan
     permissions:
       contents: read
@@ -85,7 +87,7 @@ jobs:
 
       - uses: azure/login@v2
         with:
-          client-id: ${{ vars.ARM_CLIENT_ID }}
+          client-id: ${{ vars.ARM_PLAN_CLIENT_ID }}
           tenant-id: ${{ vars.ARM_TENANT_ID }}
           subscription-id: ${{ vars.ARM_SUBSCRIPTION_ID }}
 
@@ -96,7 +98,7 @@ jobs:
         run: sh scripts/plan.sh > "$RUNNER_TEMP/plan.log" 2>&1
         env:
           ARM_USE_OIDC: "true"
-          ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+          ARM_CLIENT_ID: ${{ vars.ARM_PLAN_CLIENT_ID }}
           ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
           VERCEL_API_TOKEN: ${{ secrets.VERCEL_API_TOKEN }}

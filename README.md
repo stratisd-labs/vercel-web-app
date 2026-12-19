@@ -25,7 +25,7 @@ web/                The site itself (a placeholder page, a 404 page, a styleshee
 - [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), logged in with `az login`
 - [GitHub CLI](https://cli.github.com/), logged in with `gh auth login`
 - A [Vercel](https://vercel.com/) account, and the [Vercel GitHub app](https://vercel.com/docs/git/vercel-for-github) installed for this repository
-- The shared Terraform state identity: a user-assigned managed identity in Azure that already exists. Its name and resource group are not in this repository; you put them in `.env`
+- Two shared Terraform state identities: user-assigned managed identities in Azure that already exist. One reads and writes state, for production apply. The other only reads it, for pull request plans. Their names and resource groups are not in this repository; you put them in `.env`
 
 ## Using this template
 
@@ -91,7 +91,8 @@ The content security policy is strict on purpose, which is why the placeholder p
 
 Copy `.env.example` to `.env` (it is git-ignored) and fill in:
 
-- `TFSTATE_IDENTITY_NAME` and `TFSTATE_IDENTITY_RESOURCE_GROUP`: the shared state identity (and `TFSTATE_IDENTITY_SUBSCRIPTION_ID` when it lives in another subscription than the project).
+- `TFSTATE_IDENTITY_NAME` and `TFSTATE_IDENTITY_RESOURCE_GROUP`: the shared state identity that writes (and `TFSTATE_IDENTITY_SUBSCRIPTION_ID` when it lives in another subscription than the project).
+- `TFSTATE_PLAN_IDENTITY_NAME` and `TFSTATE_PLAN_IDENTITY_RESOURCE_GROUP`: the shared read-only state identity (and `TFSTATE_PLAN_IDENTITY_SUBSCRIPTION_ID`). It must be a different identity from the first.
 - `VERCEL_API_TOKEN`: a [Vercel token](https://vercel.com/account/tokens), limited to one team, with an expiry date. **Vercel tokens have no read-only scope**: a token that can read the project can also change and delete it.
 - `VERCEL_TEAM`: the team slug or ID, when the project is not on your personal account.
 
@@ -108,11 +109,12 @@ You run it once, with your own `az login` and `gh auth login` sessions. It:
 - creates this project's state resource group and storage account in the subscription, named by the Azure naming rules (`rg-<app>-<domain>-global-<region>` and `st<app><domain>global<region>`) and tagged `app`, `domain`, `environment=global`, `region`, `managedby` and `hosted=vercel`;
 - turns on versioning and soft delete (14 days) and turns off shared-key and public blob access, so the state is only read with Entra ID sign-in;
 - gives the shared state identity **Storage Blob Data Contributor on this state resource group only**, and gives you the same role to run the scripts locally;
-- adds two federated credentials for this repository to the shared identity, one for the `production` environment and one for the `plan` environment, so GitHub signs in with OIDC and no secret;
+- gives the read-only identity **Storage Blob Data Reader on this state resource group only**;
+- adds one federated credential for this repository to each identity: `production` to the identity that writes, and `plan` to the read-only one, so GitHub signs in with OIDC and no secret. A pull request plan never signs in as the identity that can write state. If an earlier run put the `plan` credential on the writer, the script removes it;
 - creates the `production` GitHub environment, which only deploys from `main`, and the `plan` environment;
-- sets the repository variables `ARM_CLIENT_ID`, `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID`, and the Vercel token as the secret `VERCEL_API_TOKEN` of both environments when `VERCEL_API_TOKEN` is in `.env`.
+- sets the repository variables `ARM_CLIENT_ID` (the identity that writes), `ARM_PLAN_CLIENT_ID` (the read-only one), `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID`, and the Vercel token as the secret `VERCEL_API_TOKEN` of both environments when `VERCEL_API_TOKEN` is in `.env`.
 
-It is safe to run again: existing pieces are reused, not duplicated. An identity holds 20 federated credentials and this template adds two per repository, so one shared identity serves about 10 repositories; create another one for the next batch. Azure rejects credentials written to one identity at the same time, so run the script for one repository at a time.
+It is safe to run again: existing pieces are reused, not duplicated. An identity holds 20 federated credentials and this template adds one to each identity per repository, so a pair of shared identities serves about 20 repositories; create another pair for the next batch. Azure rejects credentials written to one identity at the same time, so run the script for one repository at a time.
 
 If the GitHub CLI is not signed in, the script prints what to create by hand.
 
@@ -158,7 +160,7 @@ One workflow, `terraform.yml`:
 | Terraform plan            | pull requests from this repository    | shows the plan as a comment, updated on each push             |
 | Terraform apply           | push to `main`                        | applies the Terraform, in the `production` environment        |
 
-Plan and apply are skipped until `setup.sh` has set the repository variables.
+Plan and apply are skipped until `setup.sh` has set the repository variables (`ARM_PLAN_CLIENT_ID` for the plan, `ARM_CLIENT_ID` for apply).
 
 ### The Vercel token
 
@@ -168,6 +170,7 @@ The token is a secret of the `plan` and `production` environments, and:
 - No workflow uses `pull_request_target`, and a workflow for a pull request from a fork gets no secrets and never runs the plan.
 - The plan comment is public on a public repository, so GUIDs, Vercel team and project IDs and the owner tag are replaced before it is posted.
 - `production` only deploys from `main`.
+- The plan signs in as the read-only state identity, with `-lock=false`, so a pull request can read the state of this project but never write it. It can still read the state of every project that uses the same read-only identity, because each project gives it `Storage Blob Data Reader`.
 
 The plan runs on pull requests with the full token, because Vercel has no read-only token. The risk is that someone with write access to the repository can open a pull request whose workflow reads the token. Limit the token to one team, give it an expiry date and rotate it.
 
