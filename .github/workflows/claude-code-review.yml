@@ -15,7 +15,7 @@ name: Claude review (PR)
 # Needs the Claude GitHub App, ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN, and CLAUDE_GITHUB_PAT.
 #
 # Two modes, picked from the repository the workflow runs in (never from anything a PR can change):
-#   - template: this repository, stratisd-labs/azure-static-web-app, reviewed as the template other
+#   - template: this repository, stratisd-labs/vercel-web-app, reviewed as the template other
 #     projects are created from;
 #   - app: any other repository, i.e. a project created from the template.
 # Nothing in this file needs to change when the template is used. If the template repository is
@@ -64,7 +64,7 @@ jobs:
       actions: read
     env:
       PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
-      TEMPLATE_REPOSITORY: stratisd-labs/azure-static-web-app
+      TEMPLATE_REPOSITORY: stratisd-labs/vercel-web-app
     steps:
       # From github.repository, which a PR can't change, and written before the checkout so no
       # file from the PR is involved.
@@ -83,39 +83,52 @@ jobs:
               cat <<'TEMPLATE_EOF'
           MODE: template. This repository is a template that other projects are created from, so review
           the change as something every future project inherits. Judge it in this order:
-            1. Correctness bugs, regressions and security issues, including secrets, subscription or
-               tenant IDs, tokens or personal values committed to this public repository.
-            2. Scripts (`scripts/`): POSIX sh that runs the same locally and in GitHub Actions, safe to
-               re-run (idempotent: existing pieces are reused, nothing is duplicated or deleted by
-               accident), no bashisms, quoted variables, clear errors.
-            3. Terraform (`infra/`): valid and minimal, the state kept outside the app resource group,
-               least-privilege identity and roles, nothing that destroys or recreates existing resources
+            1. Correctness bugs, regressions and security issues, including secrets, Azure subscription
+               or tenant IDs, identity names, Vercel team or project IDs, tokens or personal values
+               committed to this public repository.
+            2. The Vercel token: it has no read-only scope. It must only be a secret of the plan and
+               production environments, never printed, encoded or transformed by any step, never given
+               to fork PRs, and no workflow may use `pull_request_target`.
+            3. Terraform (`infra/`): the Vercel project, its framework codes and naming
+               (`<framework>-<app>-<domain>`), the production deployment check, only non-secret
+               environment variables (secrets are set in the Vercel dashboard), values that could be
+               sensitive marked sensitive, and nothing that destroys or recreates an existing project
                when a project is updated from the template.
-            4. Workflows (`.github/workflows/`): least-privilege `permissions`, no secrets exposed to
-               fork PRs, OIDC sign-in, no untrusted input used in `run:` steps.
-            5. Naming follows `<type>-<project>-<environment>-<location_short>`, and the README
-               describes what the code now does, including how to move an existing project.
-          Tool versions (the SWA CLI, Node, Terraform, the actions, the provider range) are deliberately
-          unpinned: do not report that. Do not suggest Renovate or Dependabot.
+            4. Terraform state (Azure): kept in its own resource group and storage account tagged
+               `hosted=vercel`, with versioning and soft delete on, shared-key and public blob access
+               off, Entra ID sign-in only, and the shared state identity granted access to that group
+               only. Its name and IDs come from `.env` or repository variables, never from the repo.
+            5. Scripts (`scripts/`): POSIX sh that runs the same locally and in GitHub Actions, safe to
+               re-run (idempotent: nothing is duplicated), no bashisms, quoted variables, clear errors.
+            6. Workflows (`.github/workflows/`): least-privilege `permissions`, `defaults.run.shell:
+               bash`, OIDC sign-in, no untrusted input used in `run:` steps. Vercel deploys by itself,
+               so a deploy workflow is a defect.
+            7. The starter site (`web/`) and `web/vercel.json`: security headers kept, a strict CSP, no
+               inline scripts or styles, and a 404 page. The README must describe what the code does.
+          Tool versions (Terraform, the Vercel and Azure tooling, the actions, the provider range) are
+          deliberately unpinned: do not report that. Do not suggest Renovate or Dependabot.
           TEMPLATE_EOF
             else
               cat <<'APP_EOF'
-          MODE: app. This repository is a project created from the Azure Static Web App template. Review
-          the project's own site and its changes. Judge it in this order:
-            1. Correctness bugs, regressions and security issues, including secrets, subscription or
-               tenant IDs, tokens or personal values committed to the repository.
-            2. The site (`web/`): the content and the build (`web/package.json`, the output in
-               `web/dist/`), links and assets that resolve, and no inline scripts or styles that the
-               content security policy blocks.
-            3. The Static Web Apps config (`web/staticwebapp.config.json`): security headers kept, a
-               content security policy that is as strict as the site allows (any widening is justified
-               by what the site loads), correct routes, a 404 page, and a navigation fallback only for
-               single-page apps.
-            4. Accessibility basics: page language and title, headings in order, text alternatives for
+          MODE: app. This repository is a project created from the Vercel web app template. Review the
+          project's own site and its changes. Judge it in this order:
+            1. Correctness bugs, regressions and security issues, including secrets, Azure IDs, Vercel
+               tokens, team or project IDs, or personal values committed to the repository.
+            2. The Vercel token and secrets: the token is only a secret of the plan and production
+               environments and is never printed or transformed. Application secrets are set in the
+               Vercel dashboard, never in Terraform, a workflow or a file. Only non-secret values go
+               in `environment_variables`.
+            3. The site (`web/`): the content and the build, links and assets that resolve, and no
+               inline scripts or styles that the content security policy blocks.
+            4. `web/vercel.json`: security headers kept, a content security policy that is as strict as
+               the site allows (any widening is justified by what the site or its framework loads),
+               and a 404 page.
+            5. Accessibility basics: page language and title, headings in order, text alternatives for
                images, labels on form fields, keyboard access, and colour contrast.
-            5. Any change the project made to `infra/`, `scripts/` or `.github/workflows/`: it must keep
-               the template's behaviour (idempotent scripts, OIDC sign-in, least-privilege roles, the
-               naming convention) unless the change explains why not.
+            6. Any change the project made to `infra/`, `scripts/` or `.github/workflows/`: it must keep
+               the template's behaviour (the project name `<framework>-<app>-<domain>`, idempotent
+               scripts, OIDC sign-in, state kept in its own tagged storage, no deploy workflow)
+               unless the change explains why not.
           Tool versions are deliberately unpinned: do not report that.
           APP_EOF
             fi
