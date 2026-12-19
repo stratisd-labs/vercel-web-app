@@ -48,6 +48,12 @@ if [ -n "$signed_in_user" ]; then
   ensure_role "$signed_in_user" User "$state_data_role" "$state_rg_scope"
 fi
 
+# The state container is created here too, so a pull request plan that runs before the first
+# apply finds it. A new role assignment can take a few minutes to apply
+retry 20 15 az storage container create --name "$state_container" \
+  --account-name "$state_account" --subscription "$subscription_id" \
+  --auth-mode login --output none
+
 # Repositories can use a different subject format (e.g. immutable IDs:
 # repo:<owner>@<id>/<repo>@<id>), so ask GitHub for it when the GitHub CLI is signed in
 gh_ready=false
