@@ -1,17 +1,27 @@
-name: Pull request checks
+name: Terraform
 
-# Every pull request to main gets checks that need no Azure: Terraform format and validate,
-# and shellcheck. Pull requests from this repository also get `terraform plan` against the
-# real state, shown as a comment that is updated on each push. Pull requests from forks never
-# sign in to Azure and never run the plan.
+# The Terraform in infra/ creates the Vercel project. Vercel builds and deploys by itself, so
+# there is no deploy workflow here:
+#   - every pull request and every push to main runs the checks (format, validate, shellcheck).
+#     Vercel's production deployment waits for the "Format, validate and lint" check, so it has
+#     to run on every push to main, whatever files changed;
+#   - pull requests from this repository also get `terraform plan` against the real state,
+#     shown as a comment that is updated on each push. Pull requests from forks never get a
+#     secret and never run the plan;
+#   - a push to main applies the Terraform, in the production environment.
+# The Vercel token is a secret of the plan and production environments. This workflow never
+# uses `pull_request_target`, and no step prints, encodes or transforms the token.
 
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
 
+# Pull requests cancel their own earlier runs. Runs on main queue, so an apply is never cut off
 concurrency:
-  group: pr-checks-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: terraform-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -24,6 +34,8 @@ defaults:
 
 jobs:
   checks:
+    # The name is the check Vercel waits for: keep it in step with deployment_check_name in
+    # infra/variables.tf
     name: Format, validate and lint
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -48,14 +60,18 @@ jobs:
   plan:
     name: Terraform plan
     needs: checks
-    # Only for pull requests from this repository: a fork's code must never run with Azure
-    # access. Skipped until the repository variables are set, like the deploy workflow.
-    # Signs in as the read-only plan identity, never as the one that provisions and deploys
+    # Only for pull requests from this repository: a fork's code must never run with the Vercel
+    # token or Azure access. Skipped until the repository variables are set
     if: >-
+      github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       vars.ARM_PLAN_CLIENT_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The environment that holds the token and that the read-only state identity's credential
+    # trusts. The plan signs in as that identity (ARM_PLAN_CLIENT_ID), never as the one that
+    # writes the state
+    environment: plan
     permissions:
       contents: read
       id-token: write
@@ -75,7 +91,7 @@ jobs:
           tenant-id: ${{ vars.ARM_TENANT_ID }}
           subscription-id: ${{ vars.ARM_SUBSCRIPTION_ID }}
 
-      # scripts/plan.sh only reads: it never applies, and it takes no state lock
+      # scripts/plan.sh never applies, and it takes no state lock
       - name: Plan
         id: plan
         continue-on-error: true
@@ -85,7 +101,11 @@ jobs:
           ARM_CLIENT_ID: ${{ vars.ARM_PLAN_CLIENT_ID }}
           ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
           ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+          VERCEL_API_TOKEN: ${{ secrets.VERCEL_API_TOKEN }}
+          VERCEL_TEAM: ${{ vars.VERCEL_TEAM }}
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          LOCATION: ${{ vars.LOCATION }}
+          LOCATION_SHORT: ${{ vars.LOCATION_SHORT }}
           TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
           TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
           TFSTATE_CONTAINER: ${{ vars.TFSTATE_CONTAINER }}
@@ -93,15 +113,16 @@ jobs:
 
       # One comment per pull request, found by its marker and updated on each push. The
       # comment and the run summary are public on a public repository, so the plan is cleaned
-      # first: every GUID (subscription, tenant, client IDs) and the owner tag are replaced.
-      # The raw log is never printed
+      # first: every GUID (subscription, tenant, client IDs), every Vercel team and project ID
+      # and the owner tag are replaced. The raw log is never printed
       - name: Show the plan on the pull request
         env:
           GH_TOKEN: ${{ github.token }}
           PLAN_OUTCOME: ${{ steps.plan.outcome }}
           RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
         run: |
-          sed -E 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g' \
+          sed -E -e 's/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/<id>/g' \
+            -e 's/(team|prj)_[A-Za-z0-9]+/<id>/g' \
             "$RUNNER_TEMP/plan.log" |
             awk 'BEGIN { owner = ENVIRON["RESOURCE_OWNER"] }
               { out = ""; rest = $0
@@ -113,7 +134,7 @@ jobs:
             > "$RUNNER_TEMP/plan-clean.log"
           log="$RUNNER_TEMP/plan-clean.log"
           if [ "$PLAN_OUTCOME" = success ]; then
-            summary=$(grep -E '^(Plan:|No changes\.|Not provisioned yet)' "$log" | tail -n 1 || true)
+            summary=$(grep -E '^(Plan:|No changes\.|Not applied yet)' "$log" | tail -n 1 || true)
             summary="${summary:-Plan finished.}"
           else
             summary="The plan failed."
@@ -148,3 +169,47 @@ jobs:
         run: |
           echo "::error::terraform plan failed; see the comment on the pull request"
           exit 1
+
+  apply:
+    name: Terraform apply
+    needs: checks
+    # Only a push to main, in the production environment, which only main can use. Skipped
+    # until the repository variables are set, e.g. right after creating a repository from the template
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      vars.ARM_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.ARM_CLIENT_ID }}
+          tenant-id: ${{ vars.ARM_TENANT_ID }}
+          subscription-id: ${{ vars.ARM_SUBSCRIPTION_ID }}
+
+      - name: Apply
+        run: sh scripts/apply.sh
+        env:
+          ARM_USE_OIDC: "true"
+          ARM_CLIENT_ID: ${{ vars.ARM_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.ARM_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+          VERCEL_API_TOKEN: ${{ secrets.VERCEL_API_TOKEN }}
+          VERCEL_TEAM: ${{ vars.VERCEL_TEAM }}
+          RESOURCE_OWNER: ${{ vars.RESOURCE_OWNER }}
+          LOCATION: ${{ vars.LOCATION }}
+          LOCATION_SHORT: ${{ vars.LOCATION_SHORT }}
+          TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+          TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          TFSTATE_CONTAINER: ${{ vars.TFSTATE_CONTAINER }}
+          TFSTATE_KEY: ${{ vars.TFSTATE_KEY }}

@@ -22,60 +22,65 @@ tf_default() {
 }
 
 # Auth: in CI, azure/login signs the Azure CLI in and Terraform uses OIDC (ARM_USE_OIDC).
-# Locally, both use the current `az login` session, or the service principal in
-# ARM_CLIENT_ID / ARM_CLIENT_SECRET / ARM_TENANT_ID when set
-if [ -n "$ARM_CLIENT_ID" ] && [ -n "$ARM_CLIENT_SECRET" ] && ! az account show >/dev/null 2>&1; then
-  az login --service-principal --username "$ARM_CLIENT_ID" --password "$ARM_CLIENT_SECRET" \
-    --tenant "$ARM_TENANT_ID" --output none
+# Locally, both use the current `az login` session
+if [ -z "$ARM_SUBSCRIPTION_ID" ]; then
+  ARM_SUBSCRIPTION_ID=$(az account show --query id -o tsv 2>/dev/null || true)
 fi
-
-if [ -z "$TF_VAR_subscription_id" ] && [ -n "$ARM_SUBSCRIPTION_ID" ]; then
-  TF_VAR_subscription_id="$ARM_SUBSCRIPTION_ID"
-fi
-
-if [ -z "$TF_VAR_subscription_id" ] && [ -f infra/terraform.tfvars ]; then
-  TF_VAR_subscription_id=$(sed -n 's/^subscription_id *= *"\(.*\)"/\1/p' infra/terraform.tfvars)
-fi
-
-# Fall back to the active Azure CLI subscription when running locally
-if [ -z "$TF_VAR_subscription_id" ]; then
-  TF_VAR_subscription_id=$(az account show --query id -o tsv 2>/dev/null || true)
-fi
-
-if [ -z "$TF_VAR_subscription_id" ]; then
-  echo "Error: no Azure subscription found (run 'az login' or set ARM_SUBSCRIPTION_ID)" >&2
+if [ -z "$ARM_SUBSCRIPTION_ID" ]; then
+  echo "Error: no Azure subscription found (run 'az login' or set ARM_SUBSCRIPTION_ID in .env)" >&2
   exit 1
 fi
-export TF_VAR_subscription_id
+export ARM_SUBSCRIPTION_ID
+subscription_id="$ARM_SUBSCRIPTION_ID"
 
-# Owner tag on the resources
-if [ -z "$TF_VAR_owner" ] && [ -n "$RESOURCE_OWNER" ]; then
-  TF_VAR_owner="$RESOURCE_OWNER"
+# owner/repo from GITHUB_REPOSITORY (set by GitHub Actions), or from the origin remote
+repo="$GITHUB_REPOSITORY"
+if [ -z "$repo" ]; then
+  repo=$(git remote get-url origin 2>/dev/null | sed -n 's#.*github\.com[:/]\(.*\)$#\1#p' | sed 's#\.git$##')
 fi
-export TF_VAR_owner
+if [ -z "$repo" ]; then
+  echo "Error: could not determine the GitHub repository; set GITHUB_REPOSITORY=<owner>/<repo>" >&2
+  exit 1
+fi
+# Terraform links the Vercel project to this repository
+TF_VAR_github_repository="$repo"
+export TF_VAR_github_repository
 
-project="${TF_VAR_project:-$(tf_default project)}"
-environment="${TF_VAR_environment:-$(tf_default environment)}"
-location="${TF_VAR_location:-$(tf_default location)}"
-location_short="${TF_VAR_location_short:-$(tf_default location_short)}"
+# The Vercel team the project belongs to, when it is not the personal account
+if [ -z "$TF_VAR_vercel_team" ] && [ -n "$VERCEL_TEAM" ]; then
+  TF_VAR_vercel_team="$VERCEL_TEAM"
+  export TF_VAR_vercel_team
+fi
 
-# Projects that keep the template's name would share resources and state
-if [ "$project" = "web-app" ]; then
-  echo "Error: project is still the template default 'web-app'; change it in infra/variables.tf" >&2
+# The names the project is built from: infra/variables.tf holds the closed lists
+app="${TF_VAR_app:-$(tf_default app)}"
+domain="${TF_VAR_domain:-$(tf_default domain)}"
+
+# Projects that keep the template's name would share state
+if [ "$app" = "changeme" ]; then
+  echo "Error: app is still the template default 'changeme'; change it in infra/variables.tf" >&2
   exit 1
 fi
 
-# Resource names; keep in sync with infra/main.tf
-app_resource_group="rg-$project-$environment-$location_short"
-app_name="stapp-$project-$environment-$location_short"
+# Azure region of the state storage. The short code goes in the names and the region tag
+location="${LOCATION:-westeurope}"
+location_short="${LOCATION_SHORT:-weu}"
 
-# Terraform state storage. The account name must be globally unique, 3-24 lowercase
-# letters and digits, so it gets a stable suffix derived from the subscription and project
-state_suffix=$(printf '%08x' "$(printf '%s/%s' "$TF_VAR_subscription_id" "$project" | cksum | cut -d' ' -f1)")
-state_rg="${TFSTATE_RESOURCE_GROUP:-rg-$project-tfstate-$location_short}"
-state_account="${TFSTATE_STORAGE_ACCOUNT:-st$(printf '%s' "$project" | tr -cd 'a-z0-9' | cut -c1-12)tf$state_suffix}"
+# Terraform state storage, named by the Azure naming rules. State is an environment of its own
+# (`global`). The account name takes no hyphens and has at most 24 characters, so app and
+# domain share 13 (24 - st - global - region code). Set TFSTATE_STORAGE_ACCOUNT to override
+# the name when it is already taken
+state_base="$app-$domain-global-$location_short"
+state_compact=$(printf '%s' "$state_base" | tr -d '-')
+state_rg="${TFSTATE_RESOURCE_GROUP:-rg-$state_base}"
+state_account="${TFSTATE_STORAGE_ACCOUNT:-st$state_compact}"
 state_container="${TFSTATE_CONTAINER:-tfstate}"
 state_key="${TFSTATE_KEY:-terraform.tfstate}"
+
+if [ "${#state_account}" -gt 24 ]; then
+  echo "Error: the state storage account name '$state_account' is longer than 24 characters; shorten app or domain, or set TFSTATE_STORAGE_ACCOUNT" >&2
+  exit 1
+fi
 
 # Days that deleted state blobs and containers stay recoverable
 state_retention_days=14
@@ -86,8 +91,8 @@ state_data_role="Storage Blob Data Contributor"
 # Role that lets an identity only read the state (the pull request plan)
 state_read_role="Storage Blob Data Reader"
 
-# retry <attempts> <seconds> <command...>: new identities and role assignments can take
-# a while to replicate, so try again a few times before giving up
+# retry <attempts> <seconds> <command...>: new role assignments can take a while to
+# replicate, so try again a few times before giving up
 retry() {
   retry_attempts=$1
   retry_wait=$2
@@ -102,68 +107,68 @@ retry() {
   done
 }
 
-# ensure_resource_group <name>: creates the resource group when it is missing
-ensure_resource_group() {
-  if [ "$(az group exists --name "$1" --subscription "$TF_VAR_subscription_id")" != "true" ]; then
-    echo "Creating resource group $1"
-    az group create --name "$1" --location "$location" \
-      --subscription "$TF_VAR_subscription_id" --output none
+# tag_resource <resource id>: merges the tag set of the state resources onto a resource and
+# keeps any other tags. Tag keys are lowercase with no separator, and `hosted` says where the
+# project runs
+tag_resource() {
+  set -- "$1" "app=$app" "domain=$domain" "environment=global" "region=$location_short" \
+    "managedby=$repo" "hosted=vercel"
+  if [ -n "$RESOURCE_OWNER" ]; then
+    set -- "$@" "owner=$RESOURCE_OWNER"
   fi
-}
-
-# ensure_app_resource_group: Terraform only reads the app resource group, so the scripts
-# create it and keep its tags. Existing tags that are not listed here are left alone
-ensure_app_resource_group() {
-  ensure_resource_group "$app_resource_group"
-  set -- "project=$project" "environment=$environment" "managed_by=scripts"
-  if [ -n "$TF_VAR_owner" ]; then
-    set -- "$@" "owner=$TF_VAR_owner"
-  fi
-  az tag update --resource-id "/subscriptions/$TF_VAR_subscription_id/resourceGroups/$app_resource_group" \
-    --operation Merge --tags "$@" --output none
+  tag_resource_id=$1
+  shift
+  az tag update --resource-id "$tag_resource_id" --operation Merge --tags "$@" --output none
 }
 
 # ensure_state_storage: creates the state resource group and storage account when missing,
-# then applies the account settings on every run, so accounts made by an earlier version of
-# the template are brought up to date. The state is read and written with Entra ID sign-in,
-# so shared-key access is off. Versioning and soft delete keep earlier and deleted state
-# recoverable
+# then applies the account settings on every run, so a store made by an earlier run is brought
+# up to date. The state is read and written with Entra ID sign-in, so shared-key access is
+# off. Versioning and soft delete keep earlier and deleted state recoverable.
+# Sets state_rg_scope and state_account_scope
 ensure_state_storage() {
-  if [ "$(az group exists --name "$state_rg" --subscription "$TF_VAR_subscription_id")" != "true" ]; then
+  state_rg_scope="/subscriptions/$subscription_id/resourceGroups/$state_rg"
+  if [ "$(az group exists --name "$state_rg" --subscription "$subscription_id")" != "true" ]; then
     echo "Creating resource group $state_rg"
     az group create --name "$state_rg" --location "$location" \
-      --subscription "$TF_VAR_subscription_id" \
-      --tags project="$project" managed_by=provision.sh --output none
+      --subscription "$subscription_id" --output none
   fi
+  tag_resource "$state_rg_scope"
 
   if ! az storage account show --name "$state_account" --resource-group "$state_rg" \
-    --subscription "$TF_VAR_subscription_id" >/dev/null 2>&1; then
+    --subscription "$subscription_id" >/dev/null 2>&1; then
+    available=$(az storage account check-name --name "$state_account" --query nameAvailable -o tsv)
+    if [ "$available" != "true" ]; then
+      echo "Error: the storage account name $state_account is already taken; set TFSTATE_STORAGE_ACCOUNT to another name" >&2
+      exit 1
+    fi
     echo "Creating storage account $state_account"
     az storage account create --name "$state_account" --resource-group "$state_rg" \
-      --subscription "$TF_VAR_subscription_id" --location "$location" \
+      --subscription "$subscription_id" --location "$location" \
       --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 \
       --allow-blob-public-access false --allow-shared-key-access false --output none
   fi
 
   az storage account update --name "$state_account" --resource-group "$state_rg" \
-    --subscription "$TF_VAR_subscription_id" --min-tls-version TLS1_2 \
+    --subscription "$subscription_id" --min-tls-version TLS1_2 \
     --allow-blob-public-access false --allow-shared-key-access false --output none
   az storage account blob-service-properties update --account-name "$state_account" \
-    --resource-group "$state_rg" --subscription "$TF_VAR_subscription_id" \
+    --resource-group "$state_rg" --subscription "$subscription_id" \
     --enable-versioning true \
     --enable-delete-retention true --delete-retention-days "$state_retention_days" \
     --enable-container-delete-retention true \
     --container-delete-retention-days "$state_retention_days" --output none
 
   state_account_scope=$(az storage account show --name "$state_account" \
-    --resource-group "$state_rg" --subscription "$TF_VAR_subscription_id" --query id -o tsv)
+    --resource-group "$state_rg" --subscription "$subscription_id" --query id -o tsv)
+  tag_resource "$state_account_scope"
 }
 
 # role_assignment_ids <assignee object id> <role> <scope>: ids of the assignments made at
 # exactly this scope (not on a parent or a child). Azure may change the case of a scope.
-# It lists by object id and doesn't look the principal up in Microsoft Graph, so a service
-# principal that has not replicated yet is not an error. Fails when the Azure call fails, so
-# that a failed call is never taken for "no assignments".
+# It lists by object id and doesn't look the principal up in Microsoft Graph, so a principal
+# that has not replicated yet is not an error. Fails when the Azure call fails, so that a
+# failed call is never taken for "no assignments".
 # Call it as `ids=$(role_assignment_ids ...)` (or with `|| return 1`), never inside another
 # command substitution, which would hide the failure
 role_assignment_ids() {
