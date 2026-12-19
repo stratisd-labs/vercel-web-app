@@ -134,7 +134,7 @@ jobs:
             > "$RUNNER_TEMP/plan-clean.log"
           log="$RUNNER_TEMP/plan-clean.log"
           if [ "$PLAN_OUTCOME" = success ]; then
-            summary=$(grep -E '^(Plan:|No changes\.)' "$log" | tail -n 1 || true)
+            summary=$(grep -E '^(Plan:|No changes\.|Not applied yet)' "$log" | tail -n 1 || true)
             summary="${summary:-Plan finished.}"
           else
             summary="The plan failed."

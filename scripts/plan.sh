@@ -15,6 +15,18 @@ if [ -z "$VERCEL_API_TOKEN" ]; then
   exit 1
 fi
 
+# Before the first apply there is no state blob. Terraform's backend would then try to write an
+# empty state, which the read-only identity of the pull request plan is not allowed to do. So
+# only a definite "no" counts as not applied yet: the az call is a plain assignment, so an Azure
+# error stops the script instead of passing as "no"
+state_blob_exists=$(az storage blob exists --auth-mode login --account-name "$state_account" \
+  --container-name "$state_container" --name "$state_key" --subscription "$subscription_id" \
+  --query exists -o tsv)
+if [ "$state_blob_exists" != "true" ]; then
+  echo "Not applied yet: there is no state, so there is nothing to plan against. Apply once first (a push to main, or scripts/apply.sh)."
+  exit 0
+fi
+
 terraform -chdir=infra init -input=false -reconfigure \
   -backend-config="resource_group_name=$state_rg" \
   -backend-config="storage_account_name=$state_account" \
