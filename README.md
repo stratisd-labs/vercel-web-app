@@ -166,7 +166,7 @@ Plan and apply are skipped until `setup.sh` has set the repository variables (`A
 
 The token is a secret of the `plan` and `production` environments, and:
 
-- No step prints, encodes or transforms it, and Terraform values that could be sensitive are marked sensitive so the plan hides them.
+- No step prints, encodes or transforms it. `environment_variables` holds only non-secret values by design, because secrets are set in the Vercel dashboard, so the plan and its comment show those values in clear.
 - No workflow uses `pull_request_target`, and a workflow for a pull request from a fork gets no secrets and never runs the plan.
 - The plan comment is public on a public repository, so GUIDs, Vercel team and project IDs and the owner tag are replaced before it is posted.
 - `production` only deploys from `main`.
