@@ -1,42 +1,74 @@
 locals {
-  tags = merge({
-    project     = var.project
-    environment = var.environment
-    managed_by  = "terraform"
-  }, var.owner != "" ? { owner = var.owner } : {}, var.tags)
+  # Framework codes, as in the vercel-project-naming convention, and the framework each one
+  # selects in Vercel. static selects none: Vercel serves the files as they are
+  frameworks = {
+    static = null
+    next   = "nextjs"
+    astro  = "astro"
+    ng     = "angular"
+    vite   = "vite"
+    svk    = "sveltekit"
+    nuxt   = "nuxtjs"
+  }
+
+  # <framework>-<app>-<domain>
+  project_name = "${var.framework}-${var.app}-${var.domain}"
 }
 
-# The scripts create the resource group (and keep its tags), so the identity that runs
-# Terraform only needs access to this group
-data "azurerm_resource_group" "main" {
-  name = "rg-${var.project}-${var.environment}-${var.location_short}"
-}
+# Vercel's Git integration builds and deploys every push: main to production and every pull
+# request to a preview. There is no deploy workflow. Previews keep Vercel's default deployment
+# protection, which this configuration does not change. The Vercel GitHub app must be installed
+# on the repository first, see the README
+resource "vercel_project" "main" {
+  name           = local.project_name
+  framework      = local.frameworks[var.framework]
+  root_directory = var.root_directory
 
-# Projects made from an earlier version of the template had Terraform create the resource
-# group. This forgets it in the state without deleting it. It does nothing on a new project
-removed {
-  from = azurerm_resource_group.main
+  install_command  = var.install_command
+  build_command    = var.build_command
+  output_directory = var.output_directory
 
-  lifecycle {
-    destroy = false
+  git_repository = {
+    type = "github"
+    repo = var.github_repository
   }
 }
 
-resource "azurerm_static_web_app" "main" {
-  name                = "stapp-${var.project}-${var.environment}-${var.location_short}"
-  resource_group_name = data.azurerm_resource_group.main.name
-  location            = data.azurerm_resource_group.main.location
-  sku_tier            = var.sku_tier
-  sku_size            = var.sku_tier
-  tags                = local.tags
+# Production waits for the GitHub check that runs the format, validate and lint steps. Vercel
+# builds the deployment, but only assigns it to the production domains once that check passes
+resource "vercel_project_deployment_check" "checks" {
+  project_id = vercel_project.main.id
+
+  name             = var.deployment_check_name
+  requires         = "build-ready"
+  blocks           = "deployment-alias"
+  targets          = ["production"]
+  is_rerequestable = false
+
+  source = {
+    kind                = "git-provider"
+    provider            = "github"
+    external_check_name = var.deployment_check_name
+  }
 }
 
-# Optional custom domain. It needs no role beyond Contributor on the resource group. The DNS
-# record is created outside Azure, see the custom_domain_dns_records output
-resource "azurerm_static_web_app_custom_domain" "main" {
+# Only non-secret values belong here. A secret set through Terraform would pass through the
+# GitHub workflow, the plan output and the state: set secrets in the Vercel dashboard instead
+resource "vercel_project_environment_variable" "main" {
+  for_each = var.environment_variables
+
+  project_id = vercel_project.main.id
+  key        = each.key
+  value      = each.value
+  target     = ["production", "preview"]
+  sensitive  = false
+}
+
+# Optional custom domain, served by the production deployment. The DNS records are created at
+# your DNS provider, see the custom_domain_dns_records output
+resource "vercel_project_domain" "main" {
   count = var.custom_domain != "" ? 1 : 0
 
-  static_web_app_id = azurerm_static_web_app.main.id
-  domain_name       = var.custom_domain
-  validation_type   = var.custom_domain_validation
+  project_id = vercel_project.main.id
+  domain     = var.custom_domain
 }

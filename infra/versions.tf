@@ -1,24 +1,22 @@
 terraform {
   required_version = ">= 1.7"
 
-  # Configured at init time by scripts/provision.sh. The state is read and written with
-  # Entra ID sign-in: shared-key access is off on the state account
+  # Configured at init time by scripts/apply.sh and scripts/plan.sh. The state is read and
+  # written with Entra ID sign-in (OIDC in GitHub Actions): shared-key access is off on the
+  # state account, and there is no storage key or secret anywhere
   backend "azurerm" {
     use_azuread_auth = true
   }
 
   required_providers {
-    azurerm = {
-      source  = "hashicorp/azurerm"
-      version = "~> 4.0"
+    vercel = {
+      source  = "vercel/vercel"
+      version = "~> 5.0"
     }
   }
 }
 
-provider "azurerm" {
-  features {}
-  # The identity GitHub Actions uses only has access to this project's resource groups, so
-  # the provider can't register resource providers. create-service-principal.sh does it
-  resource_provider_registrations = "none"
-  subscription_id                 = var.subscription_id
+# The API token comes from the VERCEL_API_TOKEN environment variable, never from a file
+provider "vercel" {
+  team = var.vercel_team != "" ? var.vercel_team : null
 }

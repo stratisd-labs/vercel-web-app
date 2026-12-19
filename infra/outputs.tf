@@ -1,34 +1,27 @@
-output "default_hostname" {
-  description = "Default hostname of the Static Web App."
-  value       = azurerm_static_web_app.main.default_host_name
+output "project_name" {
+  description = "Name of the Vercel project, <framework>-<app>-<domain>."
+  value       = local.project_name
 }
 
-output "deployment_token" {
-  description = "API key used by the SWA CLI to deploy."
-  value       = azurerm_static_web_app.main.api_key
-  sensitive   = true
+output "project_id" {
+  description = "ID of the Vercel project."
+  value       = vercel_project.main.id
 }
 
 output "custom_domain_dns_records" {
-  description = "DNS records to create at your DNS provider for the custom domain. Empty when no custom domain is set."
-  value = var.custom_domain == "" ? [] : (
-    var.custom_domain_validation == "cname-delegation" ? [
+  description = "DNS records to create at your DNS provider for the custom domain. Empty when no custom domain is set. Vercel shows the exact value for the domain in its dashboard too."
+  value = var.custom_domain == "" ? [] : concat(
+    [
       {
-        type  = "CNAME"
+        type  = length(split(".", var.custom_domain)) > 2 ? "CNAME" : "A"
         name  = var.custom_domain
-        value = azurerm_static_web_app.main.default_host_name
+        value = length(split(".", var.custom_domain)) > 2 ? "cname.vercel-dns.com" : "76.76.21.21"
       }
-      ] : [
-      {
-        type  = "TXT"
-        name  = var.custom_domain
-        value = azurerm_static_web_app_custom_domain.main[0].validation_token
-      },
-      {
-        type  = "ALIAS (also called ANAME)"
-        name  = var.custom_domain
-        value = azurerm_static_web_app.main.default_host_name
-      }
-    ]
+    ],
+    [for challenge in vercel_project_domain.main[0].verification : {
+      type  = challenge.type
+      name  = challenge.domain
+      value = challenge.value
+    }]
   )
 }
