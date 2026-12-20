@@ -176,7 +176,7 @@ One workflow, `terraform.yml`:
 | Terraform plan            | pull requests from this repository    | shows the plan as a comment, updated on each push             |
 | Terraform apply           | push to `main`                        | applies the Terraform, in the `production` environment        |
 
-Plan and apply are skipped until the identity variables are set (see above) and `setup.sh` has set `ARM_SUBSCRIPTION_ID` (`ARM_PLAN_CLIENT_ID` for the plan, `ARM_CLIENT_ID` for apply).
+Plan and apply are skipped until `ARM_PLAN_CLIENT_ID` (plan) or `ARM_CLIENT_ID` (apply) and `ARM_SUBSCRIPTION_ID` are set. `ARM_SUBSCRIPTION_ID` is the one `setup.sh` writes to the repository, so a repository that has not run setup skips every job that signs in to Azure, even when the organization sets the identity variables.
 
 ### The Vercel token
 

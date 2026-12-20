@@ -61,11 +61,14 @@ jobs:
     name: Terraform plan
     needs: checks
     # Only for pull requests from this repository: a fork's code must never run with the Vercel
-    # token or Azure access. Skipped until the repository variables are set
+    # token or Azure access. Skipped until setup has set ARM_SUBSCRIPTION_ID on the
+    # repository: a repository that has not run setup skips it even when the organization sets the
+    # identity variables
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      vars.ARM_PLAN_CLIENT_ID != ''
+      vars.ARM_PLAN_CLIENT_ID != '' &&
+      vars.ARM_SUBSCRIPTION_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The environment that holds the token and that the read-only state identity's credential
@@ -174,10 +177,12 @@ jobs:
     name: Terraform apply
     needs: checks
     # Only a push to main, in the production environment, which only main can use. Skipped
-    # until the repository variables are set, e.g. right after creating a repository from the template
+    # until setup has set ARM_SUBSCRIPTION_ID on the repository, e.g. right after creating a repository
+    # from the template, even when the organization sets the identity variables
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      vars.ARM_CLIENT_ID != ''
+      vars.ARM_CLIENT_ID != '' &&
+      vars.ARM_SUBSCRIPTION_ID != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
