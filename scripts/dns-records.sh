@@ -17,15 +17,38 @@ if [ -z "$custom_domain" ]; then
   exit 0
 fi
 
+# State storage does not exist yet: setup creates it
+state_missing() {
+  echo "State storage not found: run setup.sh first, then apply, then run this again."
+  exit 0
+}
+
 apply_first() {
   echo "The custom domain $custom_domain is set but not applied yet, so its DNS records are not known. Run apply.sh to apply it, then run this again."
   exit 0
 }
 
-# Before the first apply there is no state blob. terraform output would then take a lease and
-# write an empty state, which a read-only sign-in is not allowed to do. So only an existing blob
-# goes on. The az call is a plain assignment, so an Azure error (a missing role, the wrong
+# Before setup has run there is no state storage. The state is read in steps, each announced
+# with a line first, so a slow step never looks hung. The first check only asks Azure's
+# management API whether the state resource group and storage account exist: a data call to a
+# storage account that does not exist retries its name for about a minute and then fails with a
+# DNS error. Every az call is a plain assignment, so an Azure error (a missing role, the wrong
 # identity) stops the script instead of passing as "no"
+echo "Looking for the state storage of $app-$domain..."
+state_group_exists=$(az group exists --name "$state_rg" --subscription "$subscription_id")
+state_account_found=""
+if [ "$state_group_exists" = true ]; then
+  state_account_found=$(az storage account list --resource-group "$state_rg" \
+    --subscription "$subscription_id" --query "[?name=='$state_account'].name" -o tsv)
+fi
+if [ -z "$state_account_found" ]; then
+  state_missing
+fi
+
+# Before the first apply there is no state blob either. terraform output would then take a lease
+# and write an empty state, which a read-only sign-in is not allowed to do. So only an existing
+# blob goes on
+echo "Reading the state of $app-$domain..."
 state_blob_exists=$(az storage blob exists --auth-mode login --account-name "$state_account" \
   --container-name "$state_container" --name "$state_key" --subscription "$subscription_id" \
   --query exists -o tsv)
@@ -34,6 +57,7 @@ if [ "$state_blob_exists" != "true" ]; then
 fi
 
 # init only reads the backend: it does not lock or write the state
+echo "Preparing Terraform, this can take a moment..."
 terraform -chdir=infra init -input=false -reconfigure \
   -backend-config="resource_group_name=$state_rg" \
   -backend-config="storage_account_name=$state_account" \
