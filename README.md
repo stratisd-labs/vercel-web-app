@@ -121,7 +121,7 @@ sh scripts/setup.sh
 
 You run it once, with your own `az login` and `gh auth login` sessions. It:
 
-- creates this project's state resource group and storage account in the subscription, named by the Azure naming rules (`rg-<app>-<domain>-global-<region>` and `st<app><domain>global<region>`) and tagged `app`, `domain`, `environment=global`, `region`, `managedby` and `hosted=vercel`;
+- creates this project's state resource group and storage account in the subscription, named by the Azure naming rules (`rg-<app>-<domain>-global-<region>` and `st<app><domain>global<region>`) and tagged `app`, `domain`, `environment=global`, `region`, `managedby` and `hosted=vercel`, plus `owner` from `RESOURCE_OWNER` when it is set. The tags go on the create call itself, so a tag policy that denies untagged resource groups lets them through. If your organization requires an `owner` tag, set `RESOURCE_OWNER` in `.env` before running setup: without it the script prints a warning and Azure refuses the create;
 - turns on versioning and soft delete (14 days) and turns off shared-key and public blob access, so the state is only read with Entra ID sign-in;
 - finds the two identities from their client IDs (in the subscriptions you can see), before changing anything;
 - gives the deploy identity **Storage Blob Data Contributor on this state resource group only**, and gives you the same role to run the scripts locally;

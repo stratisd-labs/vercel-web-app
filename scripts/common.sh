@@ -226,18 +226,31 @@ retry() {
   done
 }
 
-# tag_resource <resource id>: merges the tag set of the state resources onto a resource and
-# keeps any other tags. Tag keys are lowercase with no separator, and `hosted` says where the
-# project runs
-tag_resource() {
-  set -- "$1" "app=$app" "domain=$domain" "environment=global" "region=$location_short" \
+# with_state_tags <command...>: runs the command with the tag set of the state resources added
+# as --tags. Tag keys are lowercase with no separator, and `hosted` says where the project
+# runs. The tags go on the create call itself: a tag policy with the deny effect refuses a
+# resource group or account that is created first and tagged afterwards
+with_state_tags() {
+  set -- "$@" --tags "app=$app" "domain=$domain" "environment=global" "region=$location_short" \
     "managedby=$repo" "hosted=vercel"
   if [ -n "$RESOURCE_OWNER" ]; then
     set -- "$@" "owner=$RESOURCE_OWNER"
   fi
-  tag_resource_id=$1
-  shift
-  az tag update --resource-id "$tag_resource_id" --operation Merge --tags "$@" --output none
+  "$@"
+}
+
+# warn_without_owner <what>: RESOURCE_OWNER is optional, but an organization may require an
+# owner tag, and then Azure refuses the create. Say so before the call, not after the refusal
+warn_without_owner() {
+  if [ -z "$RESOURCE_OWNER" ]; then
+    echo "Warning: RESOURCE_OWNER is not set, so $1 is created without an owner tag. If your organization requires one, Azure will refuse it: set RESOURCE_OWNER in .env and run this again." >&2
+  fi
+}
+
+# tag_resource <resource id>: merges the tag set of the state resources onto a resource and
+# keeps any other tags, so a store made by an earlier run is brought up to date
+tag_resource() {
+  with_state_tags az tag update --resource-id "$1" --operation Merge --output none
 }
 
 # ensure_state_storage: creates the state resource group and storage account when missing,
@@ -248,8 +261,9 @@ tag_resource() {
 ensure_state_storage() {
   state_rg_scope="/subscriptions/$subscription_id/resourceGroups/$state_rg"
   if [ "$(az group exists --name "$state_rg" --subscription "$subscription_id")" != "true" ]; then
+    warn_without_owner "the resource group $state_rg"
     echo "Creating resource group $state_rg"
-    az group create --name "$state_rg" --location "$location" \
+    with_state_tags az group create --name "$state_rg" --location "$location" \
       --subscription "$subscription_id" --output none
   fi
   tag_resource "$state_rg_scope"
@@ -261,8 +275,9 @@ ensure_state_storage() {
       echo "Error: the storage account name $state_account is already taken; set TFSTATE_STORAGE_ACCOUNT to another name" >&2
       exit 1
     fi
+    warn_without_owner "the storage account $state_account"
     echo "Creating storage account $state_account"
-    az storage account create --name "$state_account" --resource-group "$state_rg" \
+    with_state_tags az storage account create --name "$state_account" --resource-group "$state_rg" \
       --subscription "$subscription_id" --location "$location" \
       --sku Standard_LRS --kind StorageV2 --min-tls-version TLS1_2 \
       --allow-blob-public-access false --allow-shared-key-access false --output none
