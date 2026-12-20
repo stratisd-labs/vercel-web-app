@@ -28,6 +28,19 @@
       "problemMatcher": []
     },
     {
+      "label": "Show DNS records",
+      "type": "shell",
+      "command": "sh scripts/dns-records.sh",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated"
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "Terraform apply",
       "type": "shell",
       "command": "sh scripts/apply.sh",

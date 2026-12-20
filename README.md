@@ -157,7 +157,7 @@ Or push to `main` and let the workflow apply. Terraform creates the Vercel proje
 
 ### 7. Optional: a custom domain
 
-Set `custom_domain` (for example `www.example.com`) and apply. Terraform adds the domain to the project, and the `custom_domain_dns_records` output lists the DNS records to create at your DNS provider, including any ownership check Vercel asks for. Vercel's dashboard shows the exact values for your domain too. Custom domains serve production only: previews keep their `*.vercel.app` address.
+Set `custom_domain` (for example `www.example.com`) and apply. Terraform adds the domain to the project, and the `custom_domain_dns_records` output lists the DNS records to create at your DNS provider, including any ownership check Vercel asks for. Vercel's dashboard shows the exact values for your domain too. After the apply, run the **Show DNS records** task in VS Code (or `sh scripts/dns-records.sh`) to print the records to create at your DNS provider: type, name and value of each, including the ownership check. It only reads the recorded state, with your `az login` and the read access you already have, and changes nothing. With no custom domain set, or one that is not applied yet, it says so. Custom domains serve production only: previews keep their `*.vercel.app` address.
 
 ## Deployments
 
