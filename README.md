@@ -8,7 +8,7 @@ Terraform creates the Vercel project and links it to this repository. From then 
 
 ```text
 infra/              Terraform for the Vercel project, its production check, domain and environment variables
-scripts/            setup.sh - one-time setup of the state storage, the identity and GitHub;
+scripts/            setup.sh - one-time setup of the state storage, roles, sign-in and GitHub;
                     plan.sh - shows what apply.sh would change, without changing anything;
                     apply.sh - runs Terraform;
                     common.sh - settings shared by all of them
@@ -91,12 +91,27 @@ The content security policy is strict on purpose, which is why the placeholder p
 
 Copy `.env.example` to `.env` (it is git-ignored) and fill in:
 
-- `TFSTATE_IDENTITY_NAME` and `TFSTATE_IDENTITY_RESOURCE_GROUP`: the shared state identity that writes (and `TFSTATE_IDENTITY_SUBSCRIPTION_ID` when it lives in another subscription than the project).
-- `TFSTATE_PLAN_IDENTITY_NAME` and `TFSTATE_PLAN_IDENTITY_RESOURCE_GROUP`: the shared read-only state identity (and `TFSTATE_PLAN_IDENTITY_SUBSCRIPTION_ID`). It must be a different identity from the first.
 - `VERCEL_API_TOKEN`: a [Vercel token](https://vercel.com/account/tokens), limited to one team, with an expiry date. **Vercel tokens have no read-only scope**: a token that can read the project can also change and delete it.
 - `VERCEL_TEAM`: the team slug or ID, when the project is not on your personal account.
 
 None of these values are committed. In GitHub Actions the same names come from repository variables and environment secrets, which `setup.sh` sets.
+
+The identities are not in `.env`: setup finds them from the variables below.
+
+#### The shared identities and their variables
+
+The workflows and `setup.sh` sign in as two shared user-assigned managed identities that you create once for all your GitHub repositories. This template creates neither and names neither. It reads their client IDs and the tenant from GitHub Actions variables:
+
+| Name                  | Value                                                 | Set on                                      |
+| --------------------- | ----------------------------------------------------- | ------------------------------------------- |
+| `ARM_CLIENT_ID`       | Client ID of the deploy identity (reads and writes the state, trusted only from `production`) | Organization, or the repository to override |
+| `ARM_PLAN_CLIENT_ID`  | Client ID of the pull request identity (only reads the state, trusted only from `plan`) | Organization, or the repository to override |
+| `ARM_TENANT_ID`       | Tenant ID (`az account show --query tenantId -o tsv`) | Organization, or the repository to override |
+| `ARM_SUBSCRIPTION_ID` | The project's subscription                            | The repository only (`setup.sh` sets it)    |
+
+Set them in **Settings → Secrets and variables → Actions → Variables**. A variable of the repository wins over one of the organization with the same name, which is how GitHub resolves them for the workflows and how `setup.sh` reads them. If an organization variable is limited to selected repositories, include this one. Outside an organization, set the three identity variables on the repository. If `setup.sh` finds one missing at both levels, it stops before changing anything and says which. If the GitHub CLI is not signed in, it reads them from the environment of the command instead (`ARM_CLIENT_ID=<id> ARM_PLAN_CLIENT_ID=<id> ARM_TENANT_ID=<id> sh scripts/setup.sh`).
+
+To use other identities for a repository, set `ARM_CLIENT_ID` and `ARM_PLAN_CLIENT_ID` as variables of that repository. Nothing else changes.
 
 ### 4. Run the one-time setup
 
@@ -108,13 +123,14 @@ You run it once, with your own `az login` and `gh auth login` sessions. It:
 
 - creates this project's state resource group and storage account in the subscription, named by the Azure naming rules (`rg-<app>-<domain>-global-<region>` and `st<app><domain>global<region>`) and tagged `app`, `domain`, `environment=global`, `region`, `managedby` and `hosted=vercel`;
 - turns on versioning and soft delete (14 days) and turns off shared-key and public blob access, so the state is only read with Entra ID sign-in;
-- gives the shared state identity **Storage Blob Data Contributor on this state resource group only**, and gives you the same role to run the scripts locally;
-- gives the read-only identity **Storage Blob Data Reader on this state resource group only**;
-- adds one federated credential for this repository to each identity: `production` to the identity that writes, and `plan` to the read-only one, so GitHub signs in with OIDC and no secret. A pull request plan never signs in as the identity that can write state. If an earlier run put the `plan` credential on the writer, the script removes it;
+- finds the two identities from their client IDs (in the subscriptions you can see), before changing anything;
+- gives the deploy identity **Storage Blob Data Contributor on this state resource group only**, and gives you the same role to run the scripts locally;
+- gives the pull request identity **Storage Blob Data Reader on this state resource group only**;
+- adds one federated credential for this repository to each identity: `production` to the deploy identity, and `plan` to the pull request one, so GitHub signs in with OIDC and no secret. A pull request plan never signs in as the identity that can write state. Credential names start with `gh-<owner>-<repo>` (characters Azure does not accept become `-`), so every repository gets its own. If a credential with that name already trusts another repository, the script stops and names it;
 - creates the `production` GitHub environment, which only deploys from `main`, and the `plan` environment;
-- sets the repository variables `ARM_CLIENT_ID` (the identity that writes), `ARM_PLAN_CLIENT_ID` (the read-only one), `ARM_TENANT_ID` and `ARM_SUBSCRIPTION_ID`, and the Vercel token as the secret `VERCEL_API_TOKEN` of both environments when `VERCEL_API_TOKEN` is in `.env`.
+- sets `ARM_SUBSCRIPTION_ID` as a repository variable, and no other identity variable, and the Vercel token as the secret `VERCEL_API_TOKEN` of both environments when `VERCEL_API_TOKEN` is in `.env`.
 
-It is safe to run again: existing pieces are reused, not duplicated. An identity holds 20 federated credentials and this template adds one to each identity per repository, so a pair of shared identities serves about 20 repositories; create another pair for the next batch. Azure rejects credentials written to one identity at the same time, so run the script for one repository at a time.
+It is safe to run again: existing pieces are reused, not duplicated. An identity holds 20 federated credentials and this template adds one to each identity per repository, so a pair of shared identities serves 20 repositories. For the 21st, create a second pair (for example with the suffix `-02`) and set `ARM_CLIENT_ID` and `ARM_PLAN_CLIENT_ID` as variables of that repository; setup then uses those. Azure rejects credentials written to one identity at the same time, so run the script for one repository at a time.
 
 If the GitHub CLI is not signed in, the script prints what to create by hand.
 
@@ -160,7 +176,7 @@ One workflow, `terraform.yml`:
 | Terraform plan            | pull requests from this repository    | shows the plan as a comment, updated on each push             |
 | Terraform apply           | push to `main`                        | applies the Terraform, in the `production` environment        |
 
-Plan and apply are skipped until `setup.sh` has set the repository variables (`ARM_PLAN_CLIENT_ID` for the plan, `ARM_CLIENT_ID` for apply).
+Plan and apply are skipped until the identity variables are set (see above) and `setup.sh` has set `ARM_SUBSCRIPTION_ID` (`ARM_PLAN_CLIENT_ID` for the plan, `ARM_CLIENT_ID` for apply).
 
 ### The Vercel token
 
@@ -170,7 +186,7 @@ The token is a secret of the `plan` and `production` environments, and:
 - No workflow uses `pull_request_target`, and a workflow for a pull request from a fork gets no secrets and never runs the plan.
 - The plan comment is public on a public repository, so GUIDs, Vercel team and project IDs and the owner tag are replaced before it is posted.
 - `production` only deploys from `main`.
-- The plan signs in as the read-only state identity, with `-lock=false`, so a pull request can read the state of this project but never write it. It can still read the state of every project that uses the same read-only identity, because each project gives it `Storage Blob Data Reader`.
+- The plan signs in as the pull request identity, with `-lock=false`, so a pull request can read the state of this project but never write it. Because the identity is shared, it holds `Storage Blob Data Reader` on every project whose setup ran, so a pull request in any repository that uses the pair can read all of those states. The deploy identity likewise holds the write role on all of them. For stronger isolation, set `ARM_CLIENT_ID` and `ARM_PLAN_CLIENT_ID` as variables of the repository, pointing at identities of its own.
 
 The plan runs on pull requests with the full token, because Vercel has no read-only token. The risk is that someone with write access to the repository can open a pull request whose workflow reads the token. Limit the token to one team, give it an expiry date and rotate it.
 
