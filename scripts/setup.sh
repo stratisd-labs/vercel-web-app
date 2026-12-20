@@ -36,6 +36,10 @@ plan_identity_name=$found_identity_name
 plan_identity_rg=$found_identity_rg
 plan_identity_subscription=$found_identity_subscription
 plan_identity_principal_id=$found_identity_principal_id
+if [ "$plan_identity_principal_id" = "$identity_principal_id" ]; then
+  echo "Error: ARM_CLIENT_ID and ARM_PLAN_CLIENT_ID are the same identity: pull requests must not sign in as the identity that writes. Nothing was changed." >&2
+  exit 1
+fi
 
 # The state storage account is created here because the identity only gets access to the
 # state resource group, so it could not create it. Microsoft.Storage must be registered
