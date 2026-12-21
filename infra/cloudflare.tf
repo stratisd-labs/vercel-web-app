@@ -6,6 +6,12 @@
 # (not proxied): Vercel handles HTTPS and caching. A record with the same name and type that
 # already exists is taken over on the first apply (allow_overwrite), not duplicated.
 #
+# The record is always a CNAME to the host Vercel recommends for the project, for an apex domain
+# too: Cloudflare serves a CNAME at the apex as an A record (CNAME flattening). A record Terraform
+# already manages as an A record is replaced: the type changes, so the apply deletes the A record
+# and then creates the CNAME, a short gap in resolution. A hand-made A record that Terraform does
+# not manage has to be deleted first, Cloudflare cannot hold both on one name.
+#
 # Vercel only reports an ownership check (a TXT record) after the domain exists, which
 # Terraform cannot use to plan, so that record is not managed here: Show DNS records lists it
 locals {
@@ -45,8 +51,8 @@ resource "cloudflare_record" "custom_domain" {
 
   zone_id         = data.cloudflare_zones.main[0].zones[0].id
   name            = var.custom_domain
-  type            = local.custom_domain_record.type
-  content         = local.custom_domain_record.value
+  type            = "CNAME"
+  content         = local.recommended_cname
   proxied         = false
   ttl             = 1
   allow_overwrite = true
