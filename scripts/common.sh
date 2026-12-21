@@ -250,7 +250,7 @@ warn_without_owner() {
 # tag_resource <resource id>: merges the tag set of the state resources onto a resource and
 # keeps any other tags, so a store made by an earlier run is brought up to date
 tag_resource() {
-  with_state_tags az tag update --resource-id "$1" --operation Merge --output none
+  with_state_tags az tag update --resource-id "$1" --subscription "$subscription_id" --operation Merge --output none
 }
 
 # ensure_state_storage: creates the state resource group and storage account when missing,
@@ -270,7 +270,8 @@ ensure_state_storage() {
 
   if ! az storage account show --name "$state_account" --resource-group "$state_rg" \
     --subscription "$subscription_id" >/dev/null 2>&1; then
-    available=$(az storage account check-name --name "$state_account" --query nameAvailable -o tsv)
+    available=$(az storage account check-name --name "$state_account" \
+      --subscription "$subscription_id" --query nameAvailable -o tsv)
     if [ "$available" != "true" ]; then
       echo "Error: the storage account name $state_account is already taken; set TFSTATE_STORAGE_ACCOUNT to another name" >&2
       exit 1
@@ -308,7 +309,7 @@ ensure_state_storage() {
 role_assignment_ids() {
   role_scope_lc=$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]')
   if ! role_list=$(az role assignment list --assignee-object-id "$1" --fill-principal-name false \
-    --role "$2" --scope "$3" --query "[].[id,scope]" -o tsv); then
+    --role "$2" --scope "$3" --subscription "$subscription_id" --query "[].[id,scope]" -o tsv); then
     echo "Error: could not list the $2 assignments on $3" >&2
     return 1
   fi
@@ -329,5 +330,5 @@ ensure_role() {
   fi
   echo "Assigning $3 on $4"
   retry 5 10 az role assignment create --assignee-object-id "$1" \
-    --assignee-principal-type "$2" --role "$3" --scope "$4" --output none
+    --assignee-principal-type "$2" --role "$3" --scope "$4" --subscription "$subscription_id" --output none
 }
