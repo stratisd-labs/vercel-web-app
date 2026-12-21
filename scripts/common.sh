@@ -52,6 +52,13 @@ if [ -z "$TF_VAR_vercel_team" ] && [ -n "$VERCEL_TEAM" ]; then
   export TF_VAR_vercel_team
 fi
 
+# The Cloudflare token, for the optional Cloudflare DNS record (cloudflare_dns in
+# infra/variables.tf). It is only read by Terraform, never printed, and may be empty
+if [ -z "$TF_VAR_cloudflare_api_token" ] && [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+  TF_VAR_cloudflare_api_token="$CLOUDFLARE_API_TOKEN"
+  export TF_VAR_cloudflare_api_token
+fi
+
 # The names the project is built from: infra/variables.tf holds the closed lists
 app="${TF_VAR_app:-$(tf_default app)}"
 domain="${TF_VAR_domain:-$(tf_default domain)}"

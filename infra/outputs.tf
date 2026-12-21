@@ -13,9 +13,9 @@ output "custom_domain_dns_records" {
   value = var.custom_domain == "" ? [] : concat(
     [
       {
-        type  = length(split(".", var.custom_domain)) > 2 ? "CNAME" : "A"
+        type  = local.custom_domain_record.type
         name  = var.custom_domain
-        value = length(split(".", var.custom_domain)) > 2 ? "cname.vercel-dns.com" : "76.76.21.21"
+        value = local.custom_domain_record.value
       }
     ],
     [for challenge in vercel_project_domain.main[0].verification : {

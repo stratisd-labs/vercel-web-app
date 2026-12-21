@@ -13,6 +13,13 @@ locals {
 
   # <framework>-<app>-<domain>
   project_name = "${var.framework}-${var.app}-${var.domain}"
+
+  # The record the custom domain needs: an A record for an apex domain, a CNAME for a subdomain.
+  # The custom_domain_dns_records output and the optional Cloudflare record use the same one
+  custom_domain_record = {
+    type  = length(split(".", var.custom_domain)) > 2 ? "CNAME" : "A"
+    value = length(split(".", var.custom_domain)) > 2 ? "cname.vercel-dns.com" : "76.76.21.21"
+  }
 }
 
 # Vercel's Git integration builds and deploys every push: main to production and every pull

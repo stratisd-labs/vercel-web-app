@@ -85,6 +85,19 @@ variable "custom_domain" {
   default     = ""
 }
 
+variable "cloudflare_dns" {
+  description = "Manage the site's DNS record in Cloudflare. Off by default. The zone is the last two labels of custom_domain, so domains under a suffix such as .co.uk are not supported. Needs CLOUDFLARE_API_TOKEN."
+  type        = bool
+  default     = false
+}
+
+variable "cloudflare_api_token" {
+  description = "Cloudflare API token, Zone Read and DNS Edit on the zone. Only used when cloudflare_dns is on. Set from CLOUDFLARE_API_TOKEN, never from a file."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
 variable "environment_variables" {
   description = "Non-secret environment variables for the project, such as public URLs and feature flags. Never put a secret here: set secrets in the Vercel dashboard, so they stay out of GitHub, plan output and the state."
   type        = map(string)

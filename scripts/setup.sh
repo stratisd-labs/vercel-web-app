@@ -132,7 +132,7 @@ if [ "$gh_ready" != true ]; then
   echo "  Create the environments production (deploy from main only) and plan"
   echo "  Add this repository variable (Settings > Secrets and variables > Actions > Variables):"
   echo "    ARM_SUBSCRIPTION_ID=$subscription_id"
-  echo "  Add the secret VERCEL_API_TOKEN to both environments"
+  echo "  Add the secret VERCEL_API_TOKEN to both environments (and CLOUDFLARE_API_TOKEN, when cloudflare_dns is on)"
   exit 0
 fi
 
@@ -205,4 +205,14 @@ else
   echo
   echo "Add the Vercel API token as the secret VERCEL_API_TOKEN of the production and plan"
   echo "environments (Settings > Environments), or set VERCEL_API_TOKEN in .env and re-run."
+fi
+
+# The optional Cloudflare token (cloudflare_dns in infra/variables.tf) goes in the same way. It is
+# only written when it is set, so a project that does not use Cloudflare never gets the secret
+if [ -n "$CLOUDFLARE_API_TOKEN" ]; then
+  for token_env in production plan; do
+    echo "Setting CLOUDFLARE_API_TOKEN on the $token_env environment"
+    printf '%s' "$CLOUDFLARE_API_TOKEN" |
+      gh secret set CLOUDFLARE_API_TOKEN --repo "$repo" --env "$token_env"
+  done
 fi

@@ -93,6 +93,7 @@ Copy `.env.example` to `.env` (it is git-ignored) and fill in:
 
 - `VERCEL_API_TOKEN`: a [Vercel token](https://vercel.com/account/tokens), limited to one team, with an expiry date. **Vercel tokens have no read-only scope**: a token that can read the project can also change and delete it.
 - `VERCEL_TEAM`: the team slug or ID, when the project is not on your personal account.
+- `CLOUDFLARE_API_TOKEN`: optional, only when `cloudflare_dns` is on (see [Cloudflare DNS](#cloudflare-dns-optional)).
 
 None of these values are committed. In GitHub Actions the same names come from repository variables and environment secrets, which `setup.sh` sets.
 
@@ -128,7 +129,7 @@ You run it once, with your own `az login` and `gh auth login` sessions. It:
 - gives the pull request identity **Storage Blob Data Reader on this state resource group only**;
 - adds one federated credential for this repository to each identity: `production` to the deploy identity, and `plan` to the pull request one, so GitHub signs in with OIDC and no secret. A pull request plan never signs in as the identity that can write state. Setup checks this before it changes anything: if the deploy identity holds a credential that trusts a pull request or the `plan` environment, it names the credential and stops, and you delete it yourself. Credential names start with `gh-<owner>-<repo>` (characters Azure does not accept become `-`), so every repository gets its own. If a credential with that name already trusts another repository, the script stops and names it;
 - creates the `production` GitHub environment, which only deploys from `main`, and the `plan` environment;
-- sets `ARM_SUBSCRIPTION_ID` as a repository variable, and no other identity variable, and the Vercel token as the secret `VERCEL_API_TOKEN` of both environments when `VERCEL_API_TOKEN` is in `.env`.
+- sets `ARM_SUBSCRIPTION_ID` as a repository variable, and no other identity variable, and the Vercel token as the secret `VERCEL_API_TOKEN` of both environments when `VERCEL_API_TOKEN` is in `.env`, and the same for `CLOUDFLARE_API_TOKEN` when it is set (only needed for the optional Cloudflare DNS).
 
 It is safe to run again: existing pieces are reused, not duplicated. An identity holds 20 federated credentials and this template adds one to each identity per repository, so a pair of shared identities serves 20 repositories. For the 21st, create a second pair (for example with the suffix `-02`) and set `ARM_CLIENT_ID` and `ARM_PLAN_CLIENT_ID` as variables of that repository; setup then uses those. Azure rejects credentials written to one identity at the same time, so run the script for one repository at a time.
 
@@ -158,6 +159,21 @@ Or push to `main` and let the workflow apply. Terraform creates the Vercel proje
 ### 7. Optional: a custom domain
 
 Set `custom_domain` (for example `www.example.com`) and apply. Terraform adds the domain to the project. After the apply, run the **Show DNS records** task in VS Code (or `sh scripts/dns-records.sh`) to print the records to create at your DNS provider, including any ownership check Vercel asks for. It reads the `custom_domain_dns_records` output from the recorded state, with your `az login` and the read access you already have, and changes nothing. With no custom domain set, no state storage yet, or a domain that is not applied yet, it says so. Vercel's dashboard shows the exact values for your domain too. Custom domains serve production only: previews keep their `*.vercel.app` address.
+
+#### Cloudflare DNS (optional)
+
+If the domain's DNS is on Cloudflare, Terraform can create the site's record for you. Set `cloudflare_dns = true` in `infra/variables.tf`, next to `custom_domain`. It is off by default: then there is no Cloudflare resource, no token is needed and you create the records by hand from the **Show DNS records** task.
+
+With it on, the apply that adds the domain also creates the record in the domain's Cloudflare zone: an A record for an apex domain, a CNAME for a subdomain, the same one **Show DNS records** lists. It is DNS only (not proxied), because Vercel handles HTTPS and caching.
+
+- **Only the site's record.** Terraform manages that one record and never reads, changes or deletes any other record in the zone, such as email records.
+- **An existing record is taken over.** If a record with the same name and type is already in the zone (one you added by hand, say), the first apply sets it to the needed value instead of failing or duplicating it, and the domain keeps resolving. The plan shows it as a create.
+- **Ownership check.** If Vercel asks for a TXT record to verify the domain, it is not created for you, because Terraform only learns about it once the domain exists. **Show DNS records** lists it: add it by hand.
+- **The zone is the last two labels of `custom_domain`**: `example.com` for `example.com` or `www.example.com`. Domains under a multi-part suffix, such as `example.co.uk`, are not supported: leave `cloudflare_dns` off and add the record by hand.
+- **The token.** Create a [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens) with **Zone: Read** and **DNS: Edit**, limited to the zone of the domain, and set it as `CLOUDFLARE_API_TOKEN` in `.env`. `setup.sh` stores it as a secret of the `production` and `plan` environments. It is never printed or committed. A pull request plan uses the same token, so limit it to the zone and give it an expiry date.
+- **If something is missing** (the switch is on but there is no token or no `custom_domain`, or the zone is not found or not visible to the token), the plan stops with a message saying what to set.
+
+The plan on a pull request shows the record before it is applied on `main`.
 
 ## Deployments
 
