@@ -13,13 +13,6 @@ locals {
 
   # <framework>-<app>-<domain>
   project_name = "${var.framework}-${var.app}-${var.domain}"
-
-  # The record the custom domain needs: an A record for an apex domain, a CNAME for a subdomain.
-  # The custom_domain_dns_records output and the optional Cloudflare record use the same one
-  custom_domain_record = {
-    type  = length(split(".", var.custom_domain)) > 2 ? "CNAME" : "A"
-    value = length(split(".", var.custom_domain)) > 2 ? "cname.vercel-dns.com" : "76.76.21.21"
-  }
 }
 
 # Vercel's Git integration builds and deploys every push: main to production and every pull
@@ -78,4 +71,34 @@ resource "vercel_project_domain" "main" {
 
   project_id = vercel_project.main.id
   domain     = var.custom_domain
+}
+
+# The record Vercel recommends for this project and domain: a per-project CNAME host and IPv4
+# addresses. It is read, never hard-coded, so a change on Vercel's side shows up in the next plan.
+# It only exists once the domain is added to the project, so on a new project its values are
+# known after apply and one apply still sets the domain up end to end
+data "vercel_domain_config" "main" {
+  count = var.custom_domain != "" ? 1 : 0
+
+  domain             = var.custom_domain
+  project_id_or_name = vercel_project.main.id
+
+  depends_on = [vercel_project_domain.main]
+}
+
+locals {
+  # An apex domain has two labels. Most DNS providers cannot hold a CNAME there, so the manual
+  # list gives the recommended IPv4 addresses; Cloudflare can (it flattens the CNAME)
+  custom_domain_is_apex = length(split(".", var.custom_domain)) <= 2
+
+  # Vercel writes the host with a trailing dot, Cloudflare stores it without one
+  recommended_cname = var.custom_domain == "" ? "" : trimsuffix(data.vercel_domain_config.main[0].recommended_cname, ".")
+
+  # What to create by hand when Cloudflare is not managed here: A records for an apex domain,
+  # the CNAME for a subdomain. The custom_domain_dns_records output lists these
+  custom_domain_records = var.custom_domain == "" ? [] : (
+    local.custom_domain_is_apex
+    ? [for ip in data.vercel_domain_config.main[0].recommended_ipv4s : { type = "A", name = var.custom_domain, value = ip }]
+    : [{ type = "CNAME", name = var.custom_domain, value = local.recommended_cname }]
+  )
 }
