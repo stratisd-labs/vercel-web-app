@@ -102,3 +102,54 @@ locals {
     : [{ type = "CNAME", name = var.custom_domain, value = local.recommended_cname }]
   )
 }
+
+# Optional redirect domains: each is added to the project as a redirect to custom_domain, a 308
+# (permanent, keeps the method) that keeps the path and query string. The target has to be on the
+# project first, hence the depends_on: custom_domain is a plain string, not a reference
+resource "vercel_project_domain" "redirect" {
+  for_each = local.redirect_domains
+
+  project_id           = vercel_project.main.id
+  domain               = each.key
+  redirect             = var.custom_domain
+  redirect_status_code = 308
+
+  depends_on = [vercel_project_domain.main]
+
+  lifecycle {
+    precondition {
+      condition     = var.custom_domain != ""
+      error_message = "redirect_domains is set but custom_domain is empty: a redirect domain needs a main domain to redirect to. Set custom_domain in infra/variables.tf, or empty redirect_domains."
+    }
+
+    precondition {
+      condition     = each.key != var.custom_domain
+      error_message = "${each.key} is both custom_domain and a redirect domain. Remove it from redirect_domains."
+    }
+  }
+}
+
+# The record Vercel recommends for each redirect domain, as for the main domain above
+data "vercel_domain_config" "redirect" {
+  for_each = local.redirect_domains
+
+  domain             = each.key
+  project_id_or_name = vercel_project.main.id
+
+  depends_on = [vercel_project_domain.redirect]
+}
+
+locals {
+  redirect_domains = { for d in var.redirect_domains : d.domain => d }
+
+  # What to create by hand for a redirect domain that is not managed in Cloudflare, the same
+  # records as for the main domain: A records for an apex domain, the CNAME for a subdomain. A
+  # domain managed in Cloudflare has none to create by hand
+  redirect_domain_records = {
+    for domain, d in local.redirect_domains : domain => d.cloudflare_dns ? [] : (
+      length(split(".", domain)) <= 2
+      ? [for ip in data.vercel_domain_config.redirect[domain].recommended_ipv4s : { type = "A", name = domain, value = ip }]
+      : [{ type = "CNAME", name = domain, value = trimsuffix(data.vercel_domain_config.redirect[domain].recommended_cname, ".") }]
+    )
+  }
+}

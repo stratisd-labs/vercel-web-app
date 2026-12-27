@@ -93,7 +93,7 @@ Copy `.env.example` to `.env` (it is git-ignored) and fill in:
 
 - `VERCEL_API_TOKEN`: a [Vercel token](https://vercel.com/account/tokens), limited to one team, with an expiry date. **Vercel tokens have no read-only scope**: a token that can read the project can also change and delete it.
 - `VERCEL_TEAM`: the team slug or ID, when the project is not on your personal account.
-- `CLOUDFLARE_API_TOKEN`: optional, only when `cloudflare_dns` is on (see [Cloudflare DNS](#cloudflare-dns-optional)).
+- `CLOUDFLARE_API_TOKEN`: optional, only when `cloudflare_dns` is on, for the main domain or for a redirect domain (see [Cloudflare DNS](#cloudflare-dns-optional)). The token has to cover every Cloudflare zone in use.
 
 None of these values are committed. In GitHub Actions the same names come from repository variables and environment secrets, which `setup.sh` sets.
 
@@ -160,19 +160,41 @@ Or push to `main` and let the workflow apply. Terraform creates the Vercel proje
 
 Set `custom_domain` (for example `www.example.com`) and apply. Terraform adds the domain to the project. After the apply, run the **Show DNS records** task in VS Code (or `sh scripts/dns-records.sh`) to print the records to create at your DNS provider, including any ownership check Vercel asks for. The values are Vercel's recommendation for your project and domain, read from Vercel on each plan, never fixed values in this repository: A records with the recommended IPv4 addresses for an apex domain (most DNS providers cannot hold a CNAME there), the recommended CNAME for a subdomain. It reads the `custom_domain_dns_records` output from the recorded state, with your `az login` and the read access you already have, and changes nothing. With no custom domain set, no state storage yet, or a domain that is not applied yet, it says so. Vercel's dashboard shows the same values. Custom domains serve production only: previews keep their `*.vercel.app` address.
 
+#### Redirect domains (optional)
+
+To answer on more than one domain, list the others in `redirect_domains` in `infra/variables.tf`, next to `custom_domain`:
+
+```hcl
+default = [
+  { domain = "old.example.com" },
+  { domain = "example.org", cloudflare_dns = true },
+]
+```
+
+`custom_domain` serves the site. Each redirect domain is added to the project as a redirect to it, a permanent **308** that keeps the path and query string. The list is empty by default and then nothing changes. Redirect domains need a `custom_domain`: with it empty, the plan stops.
+
+Each redirect domain has its own `cloudflare_dns` flag, off by default, independent of the main domain's `cloudflare_dns` and of the other domains. This is for a project whose domains do not all use Cloudflare name servers:
+
+- **On:** the apply creates the domain's record in its own Cloudflare zone, like the main domain's (see below). The zone is the last two labels of the domain, so `example.org` and `old.example.org` are in the zone `example.org`.
+- **Off:** you create its records at its own DNS provider. They are in the `redirect_domain_dns_records` output, and the **Show DNS records** task prints them after the main domain's: A records with the recommended IPv4 addresses for an apex domain, the recommended CNAME for a subdomain.
+
+Vercel's ownership check (a TXT record), when it asks for one, is listed for every redirect domain, in Cloudflare or not, because Terraform only learns about it once the domain exists and does not create it.
+
+A redirect domain's DNS has to point at Vercel, which is what sends the redirect.
+
 #### Cloudflare DNS (optional)
 
 If the domain's DNS is on Cloudflare, Terraform can create the site's record for you. Set `cloudflare_dns = true` in `infra/variables.tf`, next to `custom_domain`. It is off by default: then there is no Cloudflare resource, no token is needed and you create the records by hand from the **Show DNS records** task.
 
-With it on, the apply that adds the domain also creates the record in the domain's Cloudflare zone: a CNAME to the host Vercel recommends for the project, for an apex domain as well as for a subdomain (Cloudflare serves a CNAME at the apex as an A record, called CNAME flattening). It is DNS only (not proxied), because Vercel handles HTTPS and caching. On a new project the recommendation only exists once the domain is added, so the plan shows the record's value as known after apply, and one apply still does both.
+With it on, the apply that adds the domain also creates the record in the domain's Cloudflare zone (a redirect domain with its own flag on gets the same, in its own zone): a CNAME to the host Vercel recommends for the project, for an apex domain as well as for a subdomain (Cloudflare serves a CNAME at the apex as an A record, called CNAME flattening). It is DNS only (not proxied), because Vercel handles HTTPS and caching. On a new project the recommendation only exists once the domain is added, so the plan shows the record's value as known after apply, and one apply still does both.
 
 - **Only the site's record.** Terraform manages that one record and never reads, changes or deletes any other record in the zone, such as email records.
 - **The record follows Vercel's recommendation.** When Vercel recommends something else, the next plan shows the record's update. An apex domain that had an A record from an earlier version of this template gets a CNAME instead: the type changes, so the apply deletes the A record and then creates the CNAME, and the domain may stop resolving for a few seconds. An A record you added by hand and Terraform does not manage has to be deleted first: Cloudflare cannot hold an A record and a CNAME on one name.
 - **An existing record is taken over.** If a CNAME with the same name is already in the zone (one you added by hand, say), the first apply sets it to the needed value instead of failing or duplicating it, and the domain keeps resolving. The plan shows it as a create.
 - **Ownership check.** If Vercel asks for a TXT record to verify the domain, it is not created for you, because Terraform only learns about it once the domain exists. **Show DNS records** lists it: add it by hand.
 - **The zone is the last two labels of `custom_domain`**: `example.com` for `example.com` or `www.example.com`. Domains under a multi-part suffix, such as `example.co.uk`, are not supported: leave `cloudflare_dns` off and add the record by hand.
-- **The token.** Create a [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens) with **Zone: Read** and **DNS: Edit**, limited to the zone of the domain, and set it as `CLOUDFLARE_API_TOKEN` in `.env`. `setup.sh` stores it as a secret of the `production` and `plan` environments. It is never printed or committed. A pull request plan uses the same token, so limit it to the zone and give it an expiry date.
-- **If something is missing** (the switch is on but there is no token or no `custom_domain`, or the zone is not found or not visible to the token), the plan stops with a message saying what to set.
+- **The token.** Create a [Cloudflare API token](https://dash.cloudflare.com/profile/api-tokens) with **Zone: Read** and **DNS: Edit** on **every zone Terraform manages**: the zone of `custom_domain` when `cloudflare_dns` is on, and the zone of each redirect domain whose flag is on (limit it to those zones, not the whole account), and set it as `CLOUDFLARE_API_TOKEN` in `.env`. `setup.sh` stores it as a secret of the `production` and `plan` environments. It is never printed or committed. A pull request plan uses the same token, so limit it to the zone and give it an expiry date.
+- **If something is missing** (the switch is on but there is no token or no `custom_domain`, or a zone is not found or not visible to the token), the plan stops with a message saying what to set.
 
 The plan on a pull request shows the record before it is applied on `main`.
 
